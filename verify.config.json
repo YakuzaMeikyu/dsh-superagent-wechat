@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "features": {
+    "wechat": {
+      "description": "WeChat ClawBot 渠道 DSH 插件：扫码登录、长轮询入站文本/图片、出站文本/图片/文件与连续发送窗口队列、#SA list 命令、证据图片推送与 HTTP send-server",
+      "finishCondition": "把 @yakuzaryo/dsh-superagent-wechat 打成 npm tarball 并在全新 DSH profile 中安装后，bundle 层被组合；插件在真实 @deepseek-ai/cordis 中挂载后注册 wechat SourceKind、提供 Channel，并在未配置部署时上报 paused 健康；本地伪造的 iLink 服务配合真实插件跑通长轮询入站文本与加密图片解密、图片合并窗口与 #SA list 命令、出站文本/图片/文件发送与 ret=-2 连续发送窗口队列、HTTP send-server 鉴权与发送，且最终 manifest 的 git_sha 等于当前提交、工作区干净。",
+      "checks": [
+        {
+          "name": "tests: 单元测试与本地 iLink/CDN/HTTP 端到端",
+          "run": "npm test",
+          "timeoutSeconds": 300
+        },
+        {
+          "name": "lint: 禁止注释检查",
+          "run": "npm run lint",
+          "timeoutSeconds": 120
+        },
+        {
+          "name": "dsh-plugin: 真实 Cordis 挂载与 SourceKind 注册",
+          "run": "node scripts/e2e-dsh-plugin.mjs",
+          "timeoutSeconds": 120
+        },
+        {
+          "name": "dsh-profile: 全新 profile 安装 npm tarball 并组合配置",
+          "run": "node scripts/e2e-dsh.mjs",
+          "timeoutSeconds": 300
+        }
+      ],
+      "artifacts": [
+        ".task/e2e/dsh-plugin.txt",
+        ".task/e2e/dsh-profile-dump.txt"
+      ]
+    }
+  }
+}

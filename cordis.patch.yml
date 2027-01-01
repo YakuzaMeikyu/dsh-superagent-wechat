@@ -1,0 +1,3 @@
+- insert:
+    - id: dsh-superagent-wechat
+      name: '@yakuzaryo/dsh-superagent-wechat'
