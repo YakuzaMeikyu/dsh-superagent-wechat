@@ -35,10 +35,10 @@
 
 ## PR 附件链接
 
-- PR：待 PR 创建后回填
-- `login-watch.png`：待上传后回填
-- `login-watch.svg`：待上传后回填
-- `inbound.png`：待上传后回填
-- `inbound.svg`：待上传后回填
-- `outbound-evidence.png`：待上传后回填
-- `outbound-evidence.svg`：待上传后回填
+- PR #1（初版）：https://github.com/YakuzaMeikyu/dsh-superagent-wechat/pull/1
+- `login-watch.png`：https://github.com/user-attachments/assets/c2aed4b1-4d6f-4109-8bba-b743fee2eea8
+- `login-watch.svg`：https://github.com/user-attachments/assets/80f7c8b8-2071-4b8a-b9cc-3d1b32df80d2
+- `inbound.png`：https://github.com/user-attachments/assets/09e722e1-861e-4a9d-9576-a35fe5439bc1
+- `inbound.svg`：https://github.com/user-attachments/assets/a41fdfca-cfc1-4606-8112-e5cffeef2eda
+- `outbound-evidence.png`：https://github.com/user-attachments/assets/efe36fdc-b1bb-4a66-9089-abd5b94d5684
+- `outbound-evidence.svg`：https://github.com/user-attachments/assets/d90eff8c-43e3-44a4-a98f-a79fe9b340c8
