@@ -1,0 +1,674 @@
+schema_version: 1
+acceptance:
+  kind: feature
+  id: wechat
+  title: "WeChat ClawBot 插件状态机验收"
+machines:
+  - id: login-watch
+    title: "登录与 watcher 桥接（watch / runBridge / loginWithQr）"
+    audience: "人类审核者（源码：index.js）"
+    summary: "watch 按部署配置决定暂停或桥接；未链接时扫码登录，已链接时进入长轮询；覆盖过期重扫、瞬时错误退避、error 健康上报与 abort 清理。"
+    direction: LR
+    initial: starting
+    states:
+      - id: starting
+        label: "watcher 启动并检查部署"
+        note: "watch 在 await ctx.ready 后调用 ctx.configured()；未配置时只上报 paused 并返回，不进入桥接。"
+        tone: info
+      - id: unconfigured
+        label: "部署未配置（paused）"
+        note: "ctx.report 上报 paused: Waiting for the deployment check；watch 返回，不轮询微信接口。"
+        tone: warning
+      - id: qr-ready
+        label: "二维码已生成待扫码"
+        note: "fetchQrCode 成功后写 QR 文件并上报 paused；内层循环轮询 get_qrcode_status。"
+        tone: info
+      - id: pin-wait
+        label: "等待配对数字"
+        note: "status 含 need_verifycode 时上报 paused；waitForPin 每 500ms 读取 pin.txt 或等待 abort。"
+        tone: warning
+      - id: scanned
+        label: "已扫描待手机确认"
+        note: "status=scaned 时上报 paused；scaned_but_redirect 只更新 pollBase，不进入本状态。"
+        tone: info
+      - id: qr-renew
+        label: "重新获取二维码"
+        note: "renew 文件、expired 或 verify_code_blocked 会清空 pendingPin 并跳出内层循环，由外层重新 fetchQrCode。"
+        tone: warning
+      - id: connected
+        label: "登录已确认并保存账号"
+        note: "confirmed 且含 bot_token 与 ilink_bot_id 时 saveAccount、removeQrFiles；runBridge 随后设置 connected 并调用 notifystart。"
+        tone: success
+      - id: ready
+        label: "长轮询监听中（ready）"
+        note: "getUpdates 使用 45 秒超时；返回 ret/errcode=0 后 processUpdates 并上报 ready。"
+        tone: success
+      - id: session-expired
+        label: "会话过期（errcode=-14）"
+        note: "抛出 code=WECHAT_STALE_TOKEN；runBridge 的 finally 先 hold.flush，未 abort 时再发送 notifystop。"
+        tone: danger
+      - id: backoff
+        label: "瞬时错误退避"
+        note: "watch 捕获非过期错误：failures 加一，pause 5 秒后重新进入 runBridge。"
+        tone: warning
+      - id: error-health
+        label: "连续失败错误上报"
+        note: "failures 达到 2 时 ctx.report 上报 error，错误文本截断到 500 字符，随后继续退避重试。"
+        tone: danger
+      - id: stopping
+        label: "中止收尾（abort）"
+        note: "已连接阶段在 finally 执行 hold.flush；signal.aborted 为真时跳过 notifystop。"
+        tone: warning
+      - id: stopped
+        label: "watcher 已停止"
+        note: "apply 的清理函数 abort 控制器并 await running；watch 循环退出后不再重试。"
+        tone: neutral
+    transitions:
+      - from: starting
+        to: unconfigured
+        event: "部署未配置"
+        guard: "ctx.configured() 为 false"
+        action: "ctx.report 上报 paused 后返回"
+      - from: starting
+        to: qr-ready
+        event: "部署已配置且未链接"
+        guard: "loadAccount() 为空且 fetchQrCode 成功"
+        action: "writeQrFiles 并上报 paused"
+      - from: starting
+        to: connected
+        event: "部署已配置且已有账号"
+        guard: "loadAccount() 返回账号"
+        action: "跳过 loginWithQr，直接进入桥接"
+      - from: starting
+        to: backoff
+        event: "启动时获取二维码抛错"
+        guard: "loginWithQr 向上抛错"
+        action: "watch 捕获错误并进入退避"
+      - from: qr-ready
+        to: qr-ready
+        event: "登录状态仍为 wait"
+        guard: "status=wait"
+        action: "继续轮询 get_qrcode_status"
+      - from: qr-ready
+        to: qr-ready
+        event: "返回 scaned_but_redirect"
+        guard: "status=scaned_but_redirect"
+        action: "更新 redirect_host 并继续轮询"
+      - from: qr-ready
+        to: qr-ready
+        event: "状态请求失败"
+        guard: "非 abort 的请求错误或单次超时 AbortError"
+        action: "AbortError 直接重试，其他错误 pause 1 秒后重试"
+      - from: qr-ready
+        to: pin-wait
+        event: "需要配对数字"
+        guard: "status 包含 need_verifycode"
+        action: "上报 paused 并调用 waitForPin"
+      - from: pin-wait
+        to: qr-ready
+        event: "收到配对数字"
+        guard: "waitForPin 读到合法数字"
+        action: "pendingPin 加入 verify_code 后继续轮询"
+      - from: qr-ready
+        to: scanned
+        event: "二维码已扫描"
+        guard: "status=scaned"
+        action: "上报 paused 等待手机确认"
+      - from: scanned
+        to: scanned
+        event: "再次返回已扫描"
+        guard: "status=scaned"
+        action: "继续轮询"
+      - from: scanned
+        to: qr-ready
+        event: "状态回到 wait 或重定向"
+        guard: "status=wait 或 scaned_but_redirect"
+        action: "继续轮询并更新 pollBase"
+      - from: qr-ready
+        to: connected
+        event: "登录确认成功"
+        guard: "status=confirmed 且含 bot_token 与 ilink_bot_id"
+        action: "saveAccount、removeQrFiles 并返回账号"
+      - from: scanned
+        to: connected
+        event: "登录确认成功"
+        guard: "status=confirmed 且含 bot_token 与 ilink_bot_id"
+        action: "saveAccount、removeQrFiles 并返回账号"
+      - from: qr-ready
+        to: qr-renew
+        event: "刷新、过期或验证码被阻断"
+        guard: "renew 文件存在或 status=expired/verify_code_blocked"
+        action: "清除 pendingPin 并跳出内层循环"
+      - from: scanned
+        to: qr-renew
+        event: "过期或验证码被阻断"
+        guard: "status=expired/verify_code_blocked"
+        action: "清除 pendingPin 并跳出内层循环"
+      - from: qr-renew
+        to: qr-ready
+        event: "重新获取二维码成功"
+        guard: "fetchQrCode 成功"
+        action: "重写 QR 文件并上报 paused"
+      - from: qr-renew
+        to: backoff
+        event: "重新获取二维码抛错"
+        guard: "fetchQrCode 抛错"
+        action: "watch 捕获错误并进入退避"
+      - from: qr-ready
+        to: backoff
+        event: "确认缺凭据或账号已绑定"
+        guard: "confirmed 缺凭据或 status=binded_redirect"
+        action: "抛出异常交给 watch 退避"
+      - from: qr-ready
+        to: stopping
+        event: "signal 中止"
+        guard: "signal.aborted"
+        action: "loginWithQr 返回 null，无 hold 与 notifystop"
+      - from: pin-wait
+        to: stopping
+        event: "signal 中止"
+        guard: "waitForPin 期间 abort"
+        action: "返回空串并退出，无 notifystop"
+      - from: scanned
+        to: stopping
+        event: "signal 中止"
+        guard: "signal.aborted"
+        action: "loginWithQr 返回 null，无 notifystop"
+      - from: connected
+        to: ready
+        event: "开始监听"
+        guard: "notifystart 已调用（失败只记日志）"
+        action: "设置 connected、移除 QR、创建入站 hold"
+      - from: ready
+        to: ready
+        event: "长轮询成功"
+        guard: "ret 与 errcode 为 0"
+        action: "processUpdates 后上报 ready"
+      - from: ready
+        to: session-expired
+        event: "会话过期"
+        guard: "errcode 或 ret 为 -14"
+        action: "抛出 WECHAT_STALE_TOKEN"
+      - from: session-expired
+        to: qr-ready
+        event: "清账号后重新扫码"
+        guard: "watch 捕获 WECHAT_STALE_TOKEN"
+        action: "clearAccount、上报 paused 并重新进入未链接流程"
+      - from: ready
+        to: backoff
+        event: "长轮询返回错误"
+        guard: "返回码非 0 或 getUpdates 抛错"
+        action: "finally 先 flush hold，未 abort 时 notifystop"
+      - from: backoff
+        to: error-health
+        event: "重试再次失败"
+        guard: "failures 达到 2"
+        action: "ctx.report 上报 error 后继续退避"
+      - from: backoff
+        to: connected
+        event: "退避后重试且账号存在"
+        guard: "pause 5 秒后 loadAccount() 有账号"
+        action: "重新进入桥接"
+      - from: backoff
+        to: qr-ready
+        event: "退避后重试且未链接"
+        guard: "pause 5 秒后 loadAccount() 为空"
+        action: "重新进入二维码登录"
+      - from: error-health
+        to: connected
+        event: "退避后重试且账号存在"
+        guard: "loadAccount() 有账号"
+        action: "重新进入桥接"
+      - from: error-health
+        to: qr-ready
+        event: "退避后重试且未链接"
+        guard: "loadAccount() 为空"
+        action: "重新进入二维码登录"
+      - from: ready
+        to: stopping
+        event: "signal 中止"
+        guard: "signal.aborted"
+        action: "finally 执行 hold.flush 并跳过 notifystop"
+      - from: stopping
+        to: stopped
+        event: "清理完成"
+        guard: "watch 与 runBridge 退出"
+        action: "apply 清理函数 abort 控制器并 await running"
+    notes:
+      - "覆盖 watch 的部署检查与重试循环、runBridge 的账号加载与 notifystart、loginWithQr 的二维码、配对数字、已扫描、确认、过期重扫与中止路径。"
+      - "源码位置：index.js 的 watch、runBridge、loginWithQr、notifyLifecycle、ensureQrServer。"
+      - "notifystart/notifystop 失败只记录日志，不阻断桥接；abort 时 finally 仍 flush hold 但跳过 notifystop。"
+      - "error 健康上报只在连续失败达到 2 次时触发；首次失败仅退避 5 秒。"
+      - "二维码与状态通过本地 HTTP 服务 /qr、/status、/pin、/renew 暴露，图中未展开这些路由和登录页 HTML 分支。"
+  - id: inbound
+    title: "入站消息处理、图片条目与合并窗口"
+    audience: "人类审核者（源码：index.js）"
+    summary: "每轮 getUpdates 响应经 processUpdates 过滤登记；图片逐张下载解密保存并标记失败；纯图片在 createInboundHold 窗口等待文本或超时刷出，最终分流为 #SA list 回复或 receive 触发。"
+    direction: LR
+    initial: updates
+    states:
+      - id: updates
+        label: "收到 getUpdates 响应"
+        note: "processUpdates 先写入新的 get_updates_buf，再按 response.msgs 逐条处理；循环中检查 signal.aborted。"
+        tone: info
+      - id: accepted
+        label: "消息通过过滤并登记"
+        note: "记录 context_token 与 lastUserId，seen 追加 id 并限制 500 条，saveState，随后 outboundQueue.noteInbound(id) 重置发送窗口。"
+        tone: success
+      - id: image-download
+        label: "下载并解密图片"
+        note: "downloadWechatImage 最多尝试 3 次，单次 30 秒超时；4xx 不重试，signal 中止不再重试，单图上限 20 MiB。"
+        tone: info
+      - id: image-saved
+        label: "图片已保存"
+        note: "saveInboundImage 按魔数识别扩展名并写 wx_<消息id>_<序号>_<ext> 文件，权限 0600。"
+        tone: success
+      - id: image-failed
+        label: "图片失败已标记"
+        note: "失败文本写入 failures，最长 200 字符；abort 时追加 aborted 并跳出图片循环。"
+        tone: warning
+      - id: entry-ready
+        label: "消息条目组装完成"
+        note: "条目包含 messageId、at、text、images、failures、wechatSenderId；图片与失败会拼接为触发文本中的标记。"
+        tone: info
+      - id: holding
+        label: "合并窗口等待中"
+        note: "纯图片或无文本条目进入 createInboundHold 的 pending，holdMs 默认 30 秒，定时器 unref。"
+        tone: warning
+      - id: delivering
+        label: "投递入口 deliverInboundEntry"
+        note: "构建 wechat-message-* 触发；构建后文本为空则直接返回；普通消息调用 ctx.receive。"
+        tone: info
+      - id: sa-list
+        label: "#SA list 直接回复"
+        note: "isSaListEntry 要求纯 #SA list 且无图片、无失败；replySaList 通过 ctx.notify 发送 notice，不创建 Trigger。"
+        tone: success
+      - id: trigger
+        label: "receive 生成 Trigger"
+        note: "普通消息交给 ctx.receive；未命中指令时仍走 AI 路径。"
+        tone: success
+      - id: deliver-failed
+        label: "投递异常已记录"
+        note: "createInboundHold 的 deliverEntry 捕获异常并写日志，不中断后续消息处理。"
+        tone: danger
+      - id: done
+        label: "本轮处理结束"
+        note: "processUpdates 处理完 msgs 后再次 saveState；runBridge 继续下一轮长轮询。"
+        tone: neutral
+    transitions:
+      - from: updates
+        to: updates
+        event: "跳过不合格消息"
+        guard: "类型不是 1、id 为空或已见、发送者不是绑定主人、无文本且无图片"
+        action: "continue，不写入 seen"
+      - from: updates
+        to: accepted
+        event: "消息通过过滤"
+        guard: "message_type=1 且为新消息且有内容"
+        action: "登记 context_token、seen 与游标"
+      - from: accepted
+        to: image-download
+        event: "存在图片条目"
+        guard: "item.type=2 数量大于 0"
+        action: "按序号处理每个 image_item"
+      - from: accepted
+        to: entry-ready
+        event: "纯文本消息"
+        guard: "没有图片条目"
+        action: "组装条目"
+      - from: image-download
+        to: image-saved
+        event: "下载并解密成功"
+        guard: "CDN 返回 200 且 AES 解密成功"
+        action: "saveInboundImage 写入图片目录"
+      - from: image-download
+        to: image-failed
+        event: "图片下载失败"
+        guard: "4xx、三次重试耗尽、缺密钥、缺 URL、超限或解密失败"
+        action: "把错误文本写入 failures"
+      - from: image-download
+        to: entry-ready
+        event: "signal 中止"
+        guard: "signal.aborted"
+        action: "failures 追加 aborted 并跳出图片循环"
+      - from: image-saved
+        to: image-download
+        event: "继续下一张图片"
+        guard: "仍有未处理图片"
+        action: "处理下一个 image_item"
+      - from: image-failed
+        to: image-download
+        event: "继续下一张图片"
+        guard: "仍有未处理图片"
+        action: "处理下一个 image_item"
+      - from: image-saved
+        to: entry-ready
+        event: "图片全部处理完"
+        guard: "已是最后一张"
+        action: "用已保存图片与失败列表组装条目"
+      - from: image-failed
+        to: entry-ready
+        event: "图片全部处理完"
+        guard: "已是最后一张"
+        action: "用失败标记组装条目"
+      - from: entry-ready
+        to: holding
+        event: "无文本消息"
+        guard: "text 去除空白后为空"
+        action: "accept 合并进 pending 并重置定时器"
+      - from: entry-ready
+        to: delivering
+        event: "含文本消息"
+        guard: "text 非空"
+        action: "清除定时器，合并 pending 后立即投递"
+      - from: holding
+        to: holding
+        event: "再收到纯图片消息"
+        guard: "新条目文本为空"
+        action: "合并 images 与 failures 并重置 holdMs 定时器"
+      - from: holding
+        to: delivering
+        event: "收到文本消息"
+        guard: "新条目文本非空"
+        action: "合并 pending 后立即投递"
+      - from: holding
+        to: delivering
+        event: "合并窗口超时"
+        guard: "holdMs 定时器到期"
+        action: "取出 pending 并投递"
+      - from: holding
+        to: delivering
+        event: "显式 flush"
+        guard: "runBridge finally 调用 hold.flush"
+        action: "清除定时器并投递 pending"
+      - from: delivering
+        to: sa-list
+        event: "纯 #SA list 命令"
+        guard: "文本匹配 #SA list 且无图片、无失败"
+        action: "ctx.notify 回复工单列表"
+      - from: delivering
+        to: trigger
+        event: "普通消息"
+        guard: "非 #SA list 或带有图片、失败"
+        action: "ctx.receive 生成 wechat-message-* 触发"
+      - from: delivering
+        to: deliver-failed
+        event: "投递抛错"
+        guard: "经 hold 投递时 deliver 抛错"
+        action: "记录错误日志，不中断轮询"
+      - from: sa-list
+        to: done
+        event: "该条处理结束"
+        guard: "notify 已执行"
+        action: "继续同批下一条消息"
+      - from: trigger
+        to: done
+        event: "该条处理结束"
+        guard: "receive 已返回"
+        action: "继续同批下一条消息"
+      - from: deliver-failed
+        to: done
+        event: "该条处理结束"
+        guard: "异常已记录"
+        action: "继续同批下一条消息"
+      - from: updates
+        to: done
+        event: "响应内消息全部处理完"
+        guard: "msgs 循环结束"
+        action: "saveState 保存游标与 seen"
+    notes:
+      - "覆盖 processUpdates 的过滤、登记、图片条目、下载解密重试、保存与失败标记、hold 合并窗口、显式 flush、#SA list 回复与普通 receive。"
+      - "源码位置：index.js 的 processUpdates、createInboundHold、deliverInboundEntry、isSaListEntry、downloadWechatImage、saveInboundImage。"
+      - "图片下载最多 3 次；4xx 立即失败，abort 不重试；失败消息仍会投递并带 [收到图片 - 下载失败] 文本标记。"
+      - "holdMs 默认 30 秒，可用 DSH_WECHAT_MEDIA_HOLD_MS 覆盖；定时器 unref，runBridge abort 时由 finally 调用 hold.flush。"
+      - "直接调用 processUpdates 且不传 hold 时投递异常会向上抛出；插件主流程始终传入 hold，异常由 deliverEntry 记录日志。"
+      - "未展开 wechatKind.threadContext 的图片读取、上下文读取与 #SA list 的排序、截断与数量限制细节。"
+  - id: outbound-evidence
+    title: "出站队列与证据发送器"
+    audience: "人类审核者（源码：outbound-queue.mjs / evidence.mjs）"
+    summary: "出站请求在连续发送窗口内即时发送或入队；窗口由入站游标或定时探测重置；队列按连续文本合并、永久错误拆分或丢弃、瞬时错误重试；证据发送器在文本之后推送去重图片。"
+    direction: LR
+    initial: idle
+    states:
+      - id: idle
+        label: "等待请求（同步窗口）"
+        note: "每次发送与 tick 先 syncWindow 检查入站游标；按当前队列与窗口计数决定即时发送、入队或等待。createOutboundSender 也从这里开始。"
+        tone: neutral
+      - id: sending
+        label: "即时发送中"
+        note: "调用 sendWechatTextNow/sendWechatImageNow/sendWechatFileNow；成功后 window.count 加一、lastProbeAt=now、persist。"
+        tone: info
+      - id: rejected
+        label: "即时发送失败已抛出"
+        note: "非 ret=-2 prepare failed 的错误不入队，原样抛给调用方。"
+        tone: danger
+      - id: queued
+        label: "已入队等待刷出"
+        note: "条目写入 send-queue.json（临时文件加 rename，权限 0600），并调用 scheduleNext。"
+        tone: info
+      - id: overflow
+        label: "超上限丢弃最旧项"
+        note: "入队后 items 超过 maxItems（默认 100）时 splice 最旧条目并记录警告。"
+        tone: warning
+      - id: window-full
+        label: "连续发送窗口已满"
+        note: "window.count 达到上限（默认 10）或收到 ret=-2 prepare failed；等待新入站游标或 probeMs 探测。"
+        tone: warning
+      - id: probing
+        label: "探测重置窗口计数"
+        note: "now() - lastProbeAt 达到 probeMs（默认 60 秒）后，flushInternal(true) 先把窗口计数清零再刷出。"
+        tone: warning
+      - id: flushing
+        label: "刷出队列（flushInternal）"
+        note: "循环条件：items 非空且 window.count 小于上限；syncWindow 发现入站游标变化也会清零计数。"
+        tone: info
+      - id: merged
+        label: "批次已组装"
+        note: "nextBatch 把连续文本合并为双换行分隔的一条，超过 mergeLimit（默认 3000 字符）即停止；图片与文件各自单独成批。"
+        tone: info
+      - id: splitting
+        label: "合并批次永久失败，拆分逐条重试"
+        note: "批次长度大于 1 且错误为 ret=-1 或 invalid request 时设置 noMerge=true，下轮按单条发送。"
+        tone: warning
+      - id: dropped
+        label: "单条永久失败已丢弃"
+        note: "单条条目遇到永久错误时从队列头部移除并 persist，后续条目继续。"
+        tone: danger
+      - id: transient
+        label: "瞬时错误等待重试"
+        note: "其他发送错误保留条目并 persist，scheduleNext 使用 retryMs（默认 5 秒）或 pollMs。"
+        tone: warning
+      - id: evidence-text
+        label: "证据发送器：发送文本"
+        note: "createOutboundSender 按 message.id 记录 textSent 与 evidenceDone；文本经队列 sendText 发送，失败时保留进度。"
+        tone: info
+      - id: evidence-scan
+        label: "证据发送器：扫描与去重"
+        note: "仅 kind=reply 且有 ticketId 且工单就绪（报告 ready 或 ended 为 merged/completed）时，列出目录候选图片并与已发送 key 比较。"
+        tone: info
+      - id: evidence-push
+        label: "证据发送器：推送图片"
+        note: "逐张 sendImage，每成功一张就把 sha256 key 记入 sentImages；全部完成后输出日志。"
+        tone: success
+      - id: done
+        label: "证据发送完成"
+        note: "标记 evidenceDone 并删除该 message.id 的 progress，避免重复发送文本和图片。"
+        tone: success
+    transitions:
+      - from: idle
+        to: sending
+        event: "请求到达且可即时发送"
+        guard: "队列为空且窗口计数未达上限"
+        action: "调用即时发送函数"
+      - from: sending
+        to: idle
+        event: "即时发送成功"
+        guard: "sendText/sendImage/sendFile 返回"
+        action: "window.count 加一、lastProbeAt=now、persist"
+      - from: sending
+        to: rejected
+        event: "即时发送失败"
+        guard: "错误不是 ret=-2 prepare failed"
+        action: "抛出错误，不入队"
+      - from: sending
+        to: window-full
+        event: "窗口错误入队"
+        guard: "ret=-2 且 errmsg 含 prepare failed"
+        action: "count 设为上限、入队、persist、logQueueWait"
+      - from: idle
+        to: queued
+        event: "已有积压时请求到达"
+        guard: "items 非空"
+        action: "enqueue、persist、scheduleNext"
+      - from: idle
+        to: window-full
+        event: "窗口已满而请求到达"
+        guard: "items 为空且窗口计数达上限"
+        action: "enqueue、persist、等待入站或探测"
+      - from: queued
+        to: overflow
+        event: "入队后超上限"
+        guard: "items 数量大于 maxItems"
+        action: "丢弃最旧条目并记录警告"
+      - from: overflow
+        to: queued
+        event: "保留最新条目"
+        guard: "items 已裁剪到 maxItems"
+        action: "继续持久化等待刷出"
+      - from: queued
+        to: flushing
+        event: "定时 tick 且窗口可用"
+        guard: "窗口计数未达上限"
+        action: "flushInternal 刷出"
+      - from: queued
+        to: window-full
+        event: "定时 tick 但窗口已满"
+        guard: "窗口计数达上限且未到 probeMs"
+        action: "等待 pollMs 后继续"
+      - from: window-full
+        to: window-full
+        event: "pollMs 定时 tick"
+        guard: "窗口仍满且未到探测间隔"
+        action: "继续等待"
+      - from: window-full
+        to: probing
+        event: "探测间隔到期"
+        guard: "now() - lastProbeAt 达到 probeMs"
+        action: "flushInternal(true) 清零窗口计数"
+      - from: window-full
+        to: flushing
+        event: "入站游标变化"
+        guard: "readInboundCursor 返回值变化"
+        action: "syncWindow 清零计数并 persist"
+      - from: probing
+        to: flushing
+        event: "窗口计数已重置"
+        guard: "probe 刷出开始"
+        action: "继续 while 循环发送队列"
+      - from: flushing
+        to: merged
+        event: "选出下一批"
+        guard: "items 非空且窗口计数未达上限"
+        action: "nextBatch 合并连续文本（受 mergeLimit 限制）"
+      - from: flushing
+        to: idle
+        event: "队列已清空"
+        guard: "items 为空"
+        action: "stopTimer 停止调度"
+      - from: flushing
+        to: window-full
+        event: "窗口已满结束刷出"
+        guard: "窗口计数达到上限"
+        action: "保留剩余条目等待"
+      - from: merged
+        to: flushing
+        event: "批次发送成功"
+        guard: "sendBatch 返回且窗口仍有余量"
+        action: "移除批次、count 加一、lastProbeAt、persist"
+      - from: merged
+        to: window-full
+        event: "批次成功但窗口达上限"
+        guard: "count 加一后达到上限且仍有积压"
+        action: "移除批次、persist、等待入站或探测"
+      - from: merged
+        to: splitting
+        event: "合并批次永久失败"
+        guard: "ret=-1 或 invalid request 且批次长度大于 1"
+        action: "noMerge=true，按单条重试"
+      - from: merged
+        to: dropped
+        event: "单条永久失败"
+        guard: "ret=-1 或 invalid request 且批次长度为 1"
+        action: "从队列头部移除并 persist"
+      - from: merged
+        to: window-full
+        event: "批次遇到窗口错误"
+        guard: "ret=-2 prepare failed"
+        action: "count 设为上限、persist、break 保留条目"
+      - from: merged
+        to: transient
+        event: "批次遇到瞬时错误"
+        guard: "其他发送错误"
+        action: "persist、break，等待 retryMs 重试"
+      - from: splitting
+        to: flushing
+        event: "按单条继续"
+        guard: "noMerge 已置为 true"
+        action: "不推进窗口，重发队首"
+      - from: dropped
+        to: flushing
+        event: "继续后续条目"
+        guard: "已移除失败条目"
+        action: "继续 while 循环"
+      - from: transient
+        to: flushing
+        event: "重试定时器到期"
+        guard: "retryMs 或 pollMs 已到"
+        action: "重新 tick 尝试同一批次"
+      - from: idle
+        to: evidence-text
+        event: "收到渠道消息"
+        guard: "channel.send 调用 createOutboundSender"
+        action: "按 message.id 读取或创建 textSent/evidenceDone 进度"
+      - from: evidence-text
+        to: evidence-text
+        event: "文本发送失败"
+        guard: "sendText 抛错"
+        action: "保留进度并抛出，成功后才标记 textSent"
+      - from: evidence-text
+        to: evidence-scan
+        event: "文本阶段完成"
+        guard: "文本为空或 sendText 成功"
+        action: "成功发送时标记 textSent，随后进入证据扫描"
+      - from: evidence-scan
+        to: evidence-push
+        event: "存在待推图片"
+        guard: "reply 且工单就绪、有目录且存在未发送 key"
+        action: "collectEvidenceImages 并过滤 sentImages"
+      - from: evidence-scan
+        to: done
+        event: "无需推图"
+        guard: "非 reply、未就绪、无目录、无新图或扫描抛错"
+        action: "记录警告并标记 evidenceDone"
+      - from: evidence-push
+        to: evidence-push
+        event: "图片发送失败"
+        guard: "sendImage 抛错"
+        action: "保留剩余 key，下次重试跳过已发送图片"
+      - from: evidence-push
+        to: done
+        event: "新图片全部发送"
+        guard: "fresh 列表处理完"
+        action: "记录已发 key 并输出日志"
+      - from: done
+        to: idle
+        event: "清理进度"
+        guard: "message.id 存在"
+        action: "progress.delete 删除进度"
+    notes:
+      - "覆盖 outbound-queue.mjs 的即时发送、窗口计数、ret=-2 入队、游标与探测刷出、文本合并、永久与瞬时错误、持久化，以及 evidence.mjs 发送器的文本、扫描、去重与重试。"
+      - "源码位置：outbound-queue.mjs 的 createOutboundQueue、sendTextNow、flushInternal、tick、noteInbound；evidence.mjs 的 createOutboundSender、pushEvidence、collectEvidenceImages、isReadyResult。"
+      - "窗口上限默认 10、探测间隔 60 秒、重试 5 秒、合并上限 3000 字符、队列上限 100 条，均可由 index.js 环境变量或选项覆盖。"
+      - "send-server.mjs 的 /send 逐项调用 sendWechatText/sendWechatImage/sendWechatFile，只把 queue 返回的 queued 计数写入响应；本图未展开 HTTP 鉴权与请求校验分支。"
+      - "队列文件读写失败只记录日志；persist 使用临时文件加 rename，读取失败时回退空队列。"
+      - "证据发送器只在 kind=reply、工单就绪且 execution.directory 存在时扫描 docs/evidence 图片；已发送图片按 sha256 key 去重。其文本与图片经队列发送，队列已满或有积压时先走本图入队路径，图中从等待请求态进入以简化。"

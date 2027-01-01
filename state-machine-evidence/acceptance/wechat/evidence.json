@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "generator": {
+    "name": "state-machine-evidence",
+    "version": "0.4.0",
+    "png_scale": 2
+  },
+  "acceptance": {
+    "kind": "feature",
+    "id": "wechat",
+    "title": "WeChat ClawBot 插件状态机验收"
+  },
+  "source": {
+    "file": "acceptance.yaml",
+    "bytes": 29982,
+    "sha256": "af95fe932f65b712de723e5b21e09157bdceae9126b9da320c90711e9f2f27f4"
+  },
+  "machines": [
+    {
+      "id": "login-watch",
+      "title": "登录与 watcher 桥接（watch / runBridge / loginWithQr）",
+      "initial": "starting",
+      "direction": "LR",
+      "terminal_states": [
+        "unconfigured",
+        "stopped"
+      ],
+      "state_count": 13,
+      "transition_count": 34,
+      "svg": {
+        "file": "login-watch.svg",
+        "bytes": 36685,
+        "sha256": "a76d1a948d37115dc47c3463ad2e63cadc16c01cfdd0fd93b8dd66aa7dcc1a2d",
+        "width": 2884,
+        "height": 2092
+      },
+      "png": {
+        "file": "login-watch.png",
+        "bytes": 1120546,
+        "sha256": "e4190f79097626ecc692942788068dafa9413e8b19dc7f10bd315055ef585546",
+        "width": 5768,
+        "height": 4184
+      },
+      "audience": "人类审核者（源码：index.js）",
+      "summary": "watch 按部署配置决定暂停或桥接；未链接时扫码登录，已链接时进入长轮询；覆盖过期重扫、瞬时错误退避、error 健康上报与 abort 清理。"
+    },
+    {
+      "id": "inbound",
+      "title": "入站消息处理、图片条目与合并窗口",
+      "initial": "updates",
+      "direction": "LR",
+      "terminal_states": [
+        "done"
+      ],
+      "state_count": 12,
+      "transition_count": 24,
+      "svg": {
+        "file": "inbound.svg",
+        "bytes": 28654,
+        "sha256": "9df7726d5eaaf9369aaa309a1bfb0987d52b5fd0453223f0fca617033c7c1da8",
+        "width": 3726,
+        "height": 1152
+      },
+      "png": {
+        "file": "inbound.png",
+        "bytes": 715859,
+        "sha256": "a238b0e0e070aed1054208b798260e1504222d773085b1194f3aaf9f6aa9ffc0",
+        "width": 7452,
+        "height": 2304
+      },
+      "audience": "人类审核者（源码：index.js）",
+      "summary": "每轮 getUpdates 响应经 processUpdates 过滤登记；图片逐张下载解密保存并标记失败；纯图片在 createInboundHold 窗口等待文本或超时刷出，最终分流为 #SA list 回复或 receive 触发。"
+    },
+    {
+      "id": "outbound-evidence",
+      "title": "出站队列与证据发送器",
+      "initial": "idle",
+      "direction": "LR",
+      "terminal_states": [
+        "rejected"
+      ],
+      "state_count": 16,
+      "transition_count": 34,
+      "svg": {
+        "file": "outbound-evidence.svg",
+        "bytes": 39134,
+        "sha256": "afc70c28886fb7f89387b20e96502415b7f906a34db684f3b6f1a748247f8b6b",
+        "width": 2401,
+        "height": 2068
+      },
+      "png": {
+        "file": "outbound-evidence.png",
+        "bytes": 1072539,
+        "sha256": "9d71763a1127df1ddb40659507500e1774144df8e6bb3bcc6c679997a547e5c6",
+        "width": 4802,
+        "height": 4136
+      },
+      "audience": "人类审核者（源码：outbound-queue.mjs / evidence.mjs）",
+      "summary": "出站请求在连续发送窗口内即时发送或入队；窗口由入站游标或定时探测重置；队列按连续文本合并、永久错误拆分或丢弃、瞬时错误重试；证据发送器在文本之后推送去重图片。"
+    }
+  ]
+}
