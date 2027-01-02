@@ -33,4 +33,6 @@
 
 ## PR 附件链接
 
-- PR 附件待主 agent 上传 `npm-publish.png` 与 `npm-publish.svg` 后补充；图片与 HTML 不提交进 git。
+- PR #2：https://github.com/YakuzaMeikyu/dsh-superagent-wechat/pull/2
+- `npm-publish.png`：https://github.com/user-attachments/assets/01e327f7-7999-470f-aedf-b30d9268367a
+- `npm-publish.svg`：https://github.com/user-attachments/assets/c47128f4-05a1-4b52-9b65-e82455130301
