@@ -1,0 +1,83 @@
+name: publish
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.13.1
+          registry-url: https://registry.npmjs.org
+          cache: npm
+      - name: check ref and tag match package version
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            test "v$version" = "$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "publish 只能从 main 或 v* tag 运行" >&2
+            exit 1
+          fi
+      - name: Install pfk
+        run: |
+          curl -fsSL https://github.com/YakuzaMeikyu/project-framework-kit/releases/download/v0.5.0/pfk-linux-x64 -o /usr/local/bin/pfk
+          chmod +x /usr/local/bin/pfk
+      - name: Install pnpm and DSH CLI
+        run: npm install -g pnpm@12.18.0 @deepseek-ai/dsh@0.3.0-rc.4
+      - run: npm ci
+      - run: npm run verify -- run --feature wechat
+      - name: publish to npm
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -n "$NPM_TOKEN" ]; then
+            export NODE_AUTH_TOKEN="$NPM_TOKEN"
+          fi
+          spec="$(node -p "const pkg = JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')); pkg.name + '@' + pkg.version")"
+          if npm view "$spec" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
+            echo "$spec already published"
+          else
+            npm publish --access public --provenance --registry=https://registry.npmjs.org
+          fi
+      - name: verify published package
+        run: |
+          name="$(node -p "require('./package.json').name")"
+          version="$(node -p "require('./package.json').version")"
+          spec="$name@$version"
+          published=""
+          for attempt in $(seq 1 30); do
+            published="$(npm view "$spec" version --registry=https://registry.npmjs.org 2>/dev/null || true)"
+            if [ "$published" = "$version" ]; then
+              break
+            fi
+            sleep 10
+          done
+          if [ "$published" != "$version" ]; then
+            echo "npm 上 $name 的版本是 '$published'，期望 $version" >&2
+            exit 1
+          fi
+          home="$(mktemp -d)"
+          export DSH_HOME="$home"
+          dsh plugin --profile wechat add "$spec"
+          bundles="$(node -p "const fs = require('node:fs'); const p = JSON.parse(fs.readFileSync(process.env.DSH_HOME + '/profiles/wechat/package.json', 'utf8')); (p.dsh && p.dsh.profile && p.dsh.profile.bundles || []).join(',')")"
+          if [[ "$bundles" != *"$name"* ]]; then
+            echo "profile bundles 未包含 $name: $bundles" >&2
+            exit 1
+          fi
+          dump="$(dsh --profile wechat --dump-config)"
+          if [[ "$dump" != *"# == $name"* || "$dump" != *"id: dsh-superagent-wechat"* ]]; then
+            echo "composed profile 缺少 $name bundle 或插件行" >&2
+            exit 1
+          fi
+          echo "npm $spec 已验证并可在全新 DSH profile 中安装"

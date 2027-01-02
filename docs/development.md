@@ -20,7 +20,7 @@ npm run lint
 - `test/outbound-queue.test.mjs`：10 条连续发送窗口、`ret=-2 prepare failed` 入队、入站游标重置后刷出、探测与重试、合并文本、永久错误拆分与丢弃、队列持久化与上限。
 - `test/plugin.test.mjs`：插件名与 `inject`、SourceKind 契约、Policy/配置 Schema、`apply` 注册 SourceKind 与未配置部署时的 paused 健康上报。
 - `test/send-server-queue.test.mjs`：真实子进程 `send-server.mjs` 配合本地伪造 iLink/CDN 服务，验证 Bearer 鉴权、窗口队列刷出、文件加密上传与发送。
-- `test/package.test.mjs`：包名、`publishConfig`、`dsh.bundle` patch、`npm pack` 内容（只打包运行时文件，不打包测试/脚本/开发证据）。
+- `test/package.test.mjs`：包名、`publishConfig`、`dsh.bundle` patch、`npm pack` 内容（只打包运行时文件，不打包测试/脚本/开发证据）、`package-lock.json` 版本一致性与 `.github/workflows/publish.yml` 的发布步骤。
 
 测试只使用本地伪造的 iLink/CDN/HTTP 服务与临时目录，不读取真实微信账号数据，也不访问外网。
 
@@ -57,6 +57,21 @@ npm run verify -- latest
 - `account.json`、`state.json`、队列文件、`send-token` 均以 `0600` 写入并原子替换；token 不写日志，send-server 错误信息会脱敏 token。
 - 扫码页没有鉴权；send-server 只用 Bearer token。默认监听 `0.0.0.0` 是历史行为，生产部署请改成回环地址或放在受控反向代理之后。
 - 入站消息、图片与工单证据图片都是不可信数据；图片 key 必须来自当前 Trigger 文本，路径由固定目录 + 合法 key 拼接。
+
+## 发布到 npm
+
+- 包名为 `@yakuzaryo/dsh-superagent-wechat`；发布前保证 `package.json` 与 `package-lock.json` 版本一致，并更新 `test/package.test.mjs` 中固定的版本与 tarball 文件名。
+- 发布流程在 `.github/workflows/publish.yml`：推送匹配 `package.json` 版本的 `v*` tag（或从 `main` 手动触发 `workflow_dispatch`）后，校验 tag 与版本一致，安装 pfk、pnpm 与 DSH CLI，运行 `npm ci` 与 `npm run verify -- run --feature wechat`，`npm view` 判断 registry 是否已有同版本，没有则执行 `npm publish --access public --provenance`，最后轮询 registry 版本并在全新 `DSH_HOME` 中用 `dsh plugin --profile wechat add @yakuzaryo/dsh-superagent-wechat@<version>` 验证安装与 bundle 组合。
+- 认证方式为 `NPM_TOKEN` secret 或 npm Trusted Publishing（GitHub Actions，仓库 `YakuzaMeikyu/dsh-superagent-wechat`，workflow `publish.yml`）。
+
+```bash
+npm version patch --no-git-tag-version
+git commit -am 'release: v0.1.1'
+git tag v0.1.1
+git push origin main v0.1.1
+```
+
+- 首次发布新包前需要先在 npm 完成账号登录与两步验证；发布首个版本后可在 npm 包设置里添加 Trusted Publisher，之后的 tag 由 workflow 直接发布。
 
 ## 状态机证据
 

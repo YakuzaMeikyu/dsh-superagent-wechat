@@ -1,8 +1,8 @@
 # dsh-superagent-wechat
 
-把微信 ClawBot 接成 `dsh-superagent` 渠道的 DSH 插件：扫码登录后，本机通过微信 ClawBot 长轮询接收主人发来的 `#SA` 任务，把派生工单的确认、问题与结果发回微信，并支持入站/出站图片、文件与连续发送窗口队列。它与 `dsh-email-mailbox` 是并列的独立插件，代码与文档都在本公开仓库维护。
+把微信 ClawBot 接成 `dsh-superagent` 渠道的 DSH 插件：扫码登录后，本机通过微信 ClawBot 长轮询接收主人发来的 `#SA` 任务，把派生工单的确认、问题与结果发回微信，并支持入站/出站图片、文件与连续发送窗口队列。它与 `dsh-email-mailbox` 是并列的独立插件，发布为 npm 包 `@yakuzaryo/dsh-superagent-wechat`，代码与文档都在本公开仓库维护。
 
-- 纯 JavaScript ESM，无构建步骤；从 git 或本地 checkout 安装后直接加载。
+- 纯 JavaScript ESM，无构建步骤；从 npm、git 或本地 checkout 安装后直接加载。
 - 运行时依赖只有 `qrcode`（二维码渲染）与 `zod`（配置/Policy 校验）。
 - 本插件在 `orchestrator` 服务可用时注册 `wechat` SourceKind 与 Channel；在普通 DSH profile 中会等待 `orchestrator` 注入，不提供独立的模型工具。
 - 账号状态与凭据只保存在本机数据目录（默认 `~/.dsh/wechat-clawbot`，权限 `0600`），不进入仓库、日志或证据。
@@ -10,11 +10,17 @@
 ## 安装
 
 ```bash
+dsh plugin --profile superagent add @yakuzaryo/dsh-superagent-wechat@0.1.0
+```
+
+也可以安装 git 分支或本地 checkout：
+
+```bash
 dsh plugin --profile superagent add github:YakuzaMeikyu/dsh-superagent-wechat#<commit-sha>
 dsh plugin --profile superagent add /path/to/dsh-superagent-wechat
 ```
 
-本包自带 `dsh.bundle` patch（`cordis.patch.yml`），`dsh plugin add` 后 profile 的 `dsh.profile.bundles` 会包含 `@yakuzaryo/dsh-superagent-wechat`，插件行 `dsh-superagent-wechat` 自动插入。尚未发布到 npm registry。
+本包自带 `dsh.bundle` patch（`cordis.patch.yml`），`dsh plugin add` 后 profile 的 `dsh.profile.bundles` 会包含 `@yakuzaryo/dsh-superagent-wechat`，插件行 `dsh-superagent-wechat` 自动插入。npm 包页面：https://www.npmjs.com/package/@yakuzaryo/dsh-superagent-wechat 。
 
 安装后在 Superagent 设置面板的 Sources 卡片选择 `微信 ClawBot` 并启用；首次启动会生成登录二维码。详见 [docs/superagent.md](docs/superagent.md)。
 
@@ -125,5 +131,4 @@ npm run verify -- run --feature wechat
 - `ret=-2 prepare failed` 与 10 条窗口是按现有 ClawBot 行为实现的启发式处理；队列为至少一次投递，超时重试可能重复发送。
 - 自动化测试使用本地伪造的 iLink/CDN 服务，没有连接真实微信；`wechat` 渠道在真实 `dsh-superagent` 控制面中的端到端联调仍需人工完成。
 - 入站图片只支持常见图片格式（png/jpg/jpeg/webp/gif，单张 ≤ 20 MB）；出站图片单张 ≤ 5 MB、文件合计 ≤ 64 MB；不支持视频与文件入站。
-- 尚未发布到 npm registry；安装请使用 git commit 或本地 checkout。
 - 扫码页与 send-server 默认监听 `0.0.0.0` 且自身不做 TLS；请在可信网络使用，或改为回环监听/加反代。

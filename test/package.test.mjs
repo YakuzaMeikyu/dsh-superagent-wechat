@@ -66,3 +66,26 @@ test('npm pack contains the runtime bundle and excludes repository development f
     assert.equal([...files].some((file) => file.startsWith(prefix)), false, '不应打包开发目录: ' + prefix);
   }
 });
+
+test('publish workflow checks the tag, verifies the plugin, publishes with provenance and validates the registry package', async () => {
+  const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+  const lock = JSON.parse(await readFile(path.join(root, 'package-lock.json'), 'utf8'));
+  assert.equal(lock.name, manifest.name);
+  assert.equal(lock.version, manifest.version);
+  assert.equal(lock.packages[''].name, manifest.name);
+  assert.equal(lock.packages[''].version, manifest.version);
+  const workflow = await readFile(path.join(root, '.github/workflows/publish.yml'), 'utf8');
+  assert.match(workflow, /tags:\s*\n\s*-\s*'v\*'/);
+  assert.match(workflow, /workflow_dispatch:/);
+  assert.match(workflow, /id-token: write/);
+  assert.match(workflow, /test "v\$version" = "\$GITHUB_REF_NAME"/);
+  assert.match(workflow, /npm run verify -- run --feature wechat/);
+  assert.match(workflow, /secrets\.NPM_TOKEN/);
+  assert.match(workflow, /npm view "\$spec" version/);
+  assert.match(workflow, /npm publish --access public --provenance/);
+  assert.match(workflow, /dsh plugin --profile wechat add "\$spec"/);
+  assert.match(workflow, /--dump-config/);
+  const readme = await readFile(path.join(root, 'README.md'), 'utf8');
+  assert.match(readme, /dsh plugin --profile superagent add @yakuzaryo\/dsh-superagent-wechat@/);
+  assert.doesNotMatch(readme, /尚未发布到 npm registry/);
+});
