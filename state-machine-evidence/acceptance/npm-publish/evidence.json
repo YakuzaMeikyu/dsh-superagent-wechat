@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "generator": {
+    "name": "state-machine-evidence",
+    "version": "0.4.0",
+    "png_scale": 2
+  },
+  "acceptance": {
+    "kind": "feature",
+    "id": "npm-publish",
+    "title": "WeChat ClawBot 插件 npm 发布流程状态机验收"
+  },
+  "source": {
+    "file": "acceptance.yaml",
+    "bytes": 7230,
+    "sha256": "6f253d96e7d3f5b1cc475901e602c3a5b8a1e7b7dd0fcf89b6cb35bf1e12dd72"
+  },
+  "machines": [
+    {
+      "id": "npm-publish",
+      "title": "GitHub Actions npm 发布流程（publish.yml）",
+      "initial": "triggered",
+      "direction": "LR",
+      "terminal_states": [
+        "tag-mismatch",
+        "bad-ref",
+        "verify-failed",
+        "publish-failed",
+        "registry-mismatch",
+        "profile-invalid",
+        "succeeded"
+      ],
+      "state_count": 14,
+      "transition_count": 14,
+      "svg": {
+        "file": "npm-publish.svg",
+        "bytes": 24855,
+        "sha256": "32ec4da72f6e62f31b924653423baf0d15b3db33dd33b468323fc8bc276de6a7",
+        "width": 3362,
+        "height": 1090
+      },
+      "png": {
+        "file": "npm-publish.png",
+        "bytes": 615844,
+        "sha256": "46bfaf264b6dd927baa9465218122d9cfa668e9db702a76020d79dc5df20f2ad",
+        "width": 6724,
+        "height": 2180
+      },
+      "audience": "人类审核者（publish.yml 与 test/package.test.mjs）",
+      "summary": "push main / v* tag / workflow_dispatch 触发后校验 ref 与版本，安装 pfk、pnpm 与 DSH 并 npm ci，运行 wechat 验证门；registry 已有同版本则跳过发布，否则 npm publish --provenance；随后轮询 npm view 并在全新 DSH_HOME 安装 profile 校验 bundles 与组合配置。"
+    }
+  ]
+}

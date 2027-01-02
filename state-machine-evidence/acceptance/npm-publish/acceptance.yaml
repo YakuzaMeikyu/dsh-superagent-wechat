@@ -1,0 +1,139 @@
+schema_version: 1
+acceptance:
+  kind: feature
+  id: npm-publish
+  title: "WeChat ClawBot 插件 npm 发布流程状态机验收"
+machines:
+  - id: npm-publish
+    title: "GitHub Actions npm 发布流程（publish.yml）"
+    audience: "人类审核者（publish.yml 与 test/package.test.mjs）"
+    summary: "push main / v* tag / workflow_dispatch 触发后校验 ref 与版本，安装 pfk、pnpm 与 DSH 并 npm ci，运行 wechat 验证门；registry 已有同版本则跳过发布，否则 npm publish --provenance；随后轮询 npm view 并在全新 DSH_HOME 安装 profile 校验 bundles 与组合配置。"
+    direction: LR
+    initial: triggered
+    states:
+      - id: triggered
+        label: "触发 publish workflow"
+        note: "on.push.branches=[main]、on.push.tags=[v*]、workflow_dispatch；permissions contents:read 与 id-token:write 供 provenance / Trusted Publishing。"
+        tone: info
+      - id: tag-mismatch
+        label: "tag 与 package 版本不一致"
+        note: "GITHUB_REF_TYPE=tag 时执行 test \"v$version\" = \"$GITHUB_REF_NAME\"，不一致立即 exit 1，不安装依赖也不发布。"
+        tone: danger
+      - id: bad-ref
+        label: "非 main 与非 tag 的 ref"
+        note: "workflow_dispatch 时 GITHUB_REF != refs/heads/main 且非 tag，输出错误到 stderr 并 exit 1。"
+        tone: danger
+      - id: env-ready
+        label: "ref 合法并安装环境"
+        note: "下载 pfk v0.5.0 到 /usr/local/bin 并 chmod +x；npm install -g pnpm@12.18.0 @deepseek-ai/dsh@0.3.0-rc.4；npm ci。"
+        tone: info
+      - id: verify-failed
+        label: "wechat 验证门失败"
+        note: "npm run verify -- run --feature wechat 非零退出（含 npm test、lint、dsh-plugin、dsh-profile）时 workflow 失败，不进入发布步骤。"
+        tone: danger
+      - id: registry-lookup
+        label: "查询 npm 是否已有同版本"
+        note: "spec=pkg.name@+pkg.version；npm view \"$spec\" version --registry=https://registry.npmjs.org 成功即视为已发布。"
+        tone: info
+      - id: already-published
+        label: "已存在同版本，跳过发布"
+        note: "输出 \"$spec already published\"，不执行 npm publish；仍继续后续 verify published package 步骤。"
+        tone: warning
+      - id: publish
+        label: "npm publish --provenance"
+        note: "NPM_TOKEN 非空时导出 NODE_AUTH_TOKEN；执行 npm publish --access public --provenance --registry=https://registry.npmjs.org。"
+        tone: info
+      - id: publish-failed
+        label: "npm 发布失败"
+        note: "npm publish 非零退出（认证、版本冲突、provenance 或网络错误）时后续发布后校验不运行，workflow 失败。"
+        tone: danger
+      - id: poll-registry
+        label: "轮询 npm view 确认版本"
+        note: "seq 1 30 循环执行 npm view \"$spec\" version，每次失败或不等版本 sleep 10；匹配 $version 则跳出。"
+        tone: info
+      - id: registry-mismatch
+        label: "30 次轮询后版本不匹配"
+        note: "published != version 时输出实际与期望版本到 stderr 并 exit 1。"
+        tone: danger
+      - id: install-profile
+        label: "全新 DSH_HOME 安装 profile"
+        note: "home=$(mktemp -d)、DSH_HOME=$home、dsh plugin --profile wechat add \"$spec\"；命令非零退出则 workflow 失败。"
+        tone: info
+      - id: profile-invalid
+        label: "profile bundles 或组合配置断言失败"
+        note: "读取 $DSH_HOME/profiles/wechat/package.json 的 dsh.profile.bundles，不包含包名即 exit 1；dsh --profile wechat --dump-config 缺少 \"# == $name\" 或 \"id: dsh-superagent-wechat\" 亦 exit 1。"
+        tone: danger
+      - id: succeeded
+        label: "发布并验证完成"
+        note: "输出 \"npm $spec 已验证并可在全新 DSH profile 中安装\"；job 成功退出。"
+        tone: success
+    transitions:
+      - from: triggered
+        to: tag-mismatch
+        event: "tag 校验不一致"
+        guard: "GITHUB_REF_TYPE=tag 且 v<version> != GITHUB_REF_NAME"
+        action: "test 失败 exit 1"
+      - from: triggered
+        to: bad-ref
+        event: "ref 不受支持"
+        guard: "非 tag 且 GITHUB_REF != refs/heads/main"
+        action: "打印错误并 exit 1"
+      - from: triggered
+        to: env-ready
+        event: "ref 校验通过"
+        guard: "tag 版本一致，或 main / workflow_dispatch"
+        action: "checkout、setup-node、安装 pfk/pnpm/DSH 与 npm ci"
+      - from: env-ready
+        to: verify-failed
+        event: "验证门失败"
+        guard: "npm run verify -- run --feature wechat != 0"
+        action: "job 失败"
+      - from: env-ready
+        to: registry-lookup
+        event: "验证门通过"
+        guard: "verify 退出码 0"
+      - from: registry-lookup
+        to: already-published
+        event: "同版本已存在"
+        guard: "npm view spec version 成功"
+      - from: registry-lookup
+        to: publish
+        event: "版本未发布"
+        guard: "npm view spec version 失败"
+      - from: publish
+        to: publish-failed
+        event: "发布失败"
+        guard: "npm publish 非零退出"
+        action: "job 失败"
+      - from: publish
+        to: poll-registry
+        event: "发布成功"
+        guard: "npm publish 退出码 0"
+      - from: already-published
+        to: poll-registry
+        event: "继续发布后校验"
+        guard: "同版本已存在，跳过 publish"
+      - from: poll-registry
+        to: registry-mismatch
+        event: "轮询耗尽"
+        guard: "30 次后 published != version"
+        action: "打印差异并 exit 1"
+      - from: poll-registry
+        to: install-profile
+        event: "registry 版本一致"
+        guard: "npm view spec version == version"
+      - from: install-profile
+        to: profile-invalid
+        event: "安装或断言失败"
+        guard: "dsh plugin add 非零、bundles 不含包名或 dump-config 缺行"
+        action: "exit 1"
+      - from: install-profile
+        to: succeeded
+        event: "全新 profile 校验通过"
+        guard: "bundles 含包名且 dump-config 含 bundle 头与插件行"
+    notes:
+      - "触发入口：push 到 main、push v* tag、workflow_dispatch；workflow 权限 contents:read 与 id-token:write。"
+      - "test/package.test.mjs 守卫 publish.yml 的 tags/workflow_dispatch/id-token、tag 版本断言、verify 命令、NPM_TOKEN、npm view、publish --provenance、profile add 与 --dump-config，以及 README 的 npm 安装说明。"
+      - "package.json 提供 files/exports/publishConfig/dsh.bundle/engines 发布元数据；scripts/e2e-dsh.mjs 与 scripts/e2e-dsh-plugin.mjs 在本地用 npm tarball 与真实 Cordis 验证同样的 profile 安装与组合路径。"
+      - "index.js 的 #SA list 命令（SA_LIST_COMMAND，test/commands.test.mjs 覆盖）随 npm 包一起发布；它不是发布流程的状态分支。"
+      - "tag 校验失败、ref 不受支持、verify 失败、publish 失败、registry 版本不匹配、profile 断言失败均以非零退出码结束 job，无自动重试；轮询只对 npm view 结果重试最多 30 次。"
